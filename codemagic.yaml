@@ -6,8 +6,6 @@ workflows:
     environment:
       vars:
         PACKAGE_NAME: "com.saul.tradejournal"
-      android_signing:
-        - tradejournal_keystore
     scripts:
       - name: Check Gradle
         script: |
