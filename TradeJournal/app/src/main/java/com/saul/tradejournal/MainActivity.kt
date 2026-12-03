@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
@@ -26,6 +27,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
@@ -47,13 +50,13 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
-private val Bg = Color(0xFF0B1020)
-private val Panel = Color(0xFF151D30)
-private val Muted = Color(0xFF91A0B8)
-private val Green = Color(0xFF27C995)
-private val Red = Color(0xFFFF647C)
-private val White = Color(0xFFF4F7FC)
-private val Blue = Color(0xFF6C9BFF)
+private val Bg = Color(0xFFF5F7FB)
+private val Panel = Color(0xFFFFFFFF)
+private val Muted = Color(0xFF667085)
+private val Green = Color(0xFF16865D)
+private val Red = Color(0xFFD9485F)
+private val White = Color(0xFF172033)
+private val Blue = Color(0xFF2563EB)
 
 @Entity(tableName = "trades")
 data class Trade(
@@ -170,7 +173,7 @@ fun TradeJournalApp(vm: TradeViewModel) {
         }
     }
 
-    MaterialTheme(colorScheme = darkColorScheme(primary = Blue, background = Bg, surface = Panel, onSurface = White)) {
+    MaterialTheme(colorScheme = lightColorScheme(primary = Blue, background = Bg, surface = Panel, onSurface = White)) {
         Scaffold(
             containerColor = Bg,
             floatingActionButton = {
@@ -393,31 +396,48 @@ private fun CalendarScreen(trades: List<Trade>, selectedDay: Long?, onSelect: (L
     val grouped = trades.groupBy { dayKey(it.dateMillis) }
     val selectedKey = selectedDay?.let { dayKey(it) }
     Column(modifier.fillMaxSize().padding(16.dp)) {
-        Title("Calendario", "Verde: día positivo · Rojo: día negativo")
+        Title("Calendario", "El resultado diario aparece directamente en cada fecha")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { offset-- }) { Text("‹ Anterior") }
             Text(monthTitle(cal), color = White, fontWeight = FontWeight.Bold)
             TextButton(onClick = { offset++ }) { Text("Siguiente ›") }
         }
         Row(Modifier.fillMaxWidth()) {
-            listOf("D", "L", "M", "X", "J", "V", "S").forEach { Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { Text(it, color = Muted) } }
+            listOf("D", "L", "M", "X", "J", "V", "S").forEach {
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    Text(it, color = Muted, fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
         Spacer(Modifier.height(6.dp))
         val cells = ((first + count + 6) / 7) * 7
         for (week in 0 until cells / 7) Row(Modifier.fillMaxWidth()) {
             for (col in 0..6) {
                 val day = week * 7 + col - first + 1
-                Box(Modifier.weight(1f).padding(2.dp).aspectRatio(0.9f)) {
+                Box(Modifier.weight(1f).padding(2.dp).aspectRatio(0.78f)) {
                     if (day in 1..count) {
                         val d = (cal.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, day) }
                         val list = grouped[dayKey(d.timeInMillis)].orEmpty()
                         val total = list.sumOf { it.pnl }
-                        val bg = when { list.isEmpty() -> Panel; total >= 0 -> Green.copy(alpha = .22f); else -> Red.copy(alpha = .22f) }
-                        Column(Modifier.fillMaxSize().background(bg, RoundedCornerShape(9.dp))
-                            .clickable { onSelect(d.timeInMillis) }.padding(3.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        val bg = when {
+                            list.isEmpty() -> Panel
+                            total > 0 -> Green.copy(alpha = .12f)
+                            total < 0 -> Red.copy(alpha = .12f)
+                            else -> Blue.copy(alpha = .08f)
+                        }
+                        Column(
+                            Modifier.fillMaxSize().background(bg, RoundedCornerShape(9.dp))
+                                .clickable { onSelect(d.timeInMillis) }.padding(horizontal = 2.dp, vertical = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
                             Text(day.toString(), color = White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                            if (list.isNotEmpty()) Text(if (total >= 0) "+" else "-", color = if (total >= 0) Green else Red, fontSize = 11.sp)
+                            if (list.isNotEmpty()) {
+                                val resultColor = if (total >= 0) Green else Red
+                                val compact = (if (total >= 0) "+" else "-") + "$" +
+                                    String.format(Locale.US, "%,.0f", abs(total))
+                                Text(compact, color = resultColor, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
                         }
                     }
                 }
@@ -462,31 +482,93 @@ private fun TradeRow(t: Trade, onEdit: () -> Unit, onDelete: (() -> Unit)?) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TradeEditor(initial: Trade?, onDismiss: () -> Unit, onSave: (Trade) -> Unit) {
-    var symbol by remember { mutableStateOf(initial?.symbol ?: "") }
-    var amount by remember { mutableStateOf(initial?.pnl?.toString() ?: "") }
+    val commonSymbols = listOf("XAUUSD", "NAS100", "EURUSD")
+    var symbol by remember { mutableStateOf(initial?.symbol ?: "XAUUSD") }
+    var amount by remember { mutableStateOf(if (initial == null) "" else abs(initial.pnl).toString()) }
+    var isLoss by remember { mutableStateOf(initial?.pnl?.let { it < 0 } ?: false) }
     var comment by remember { mutableStateOf(initial?.comment ?: "") }
     var date by remember { mutableLongStateOf(initial?.dateMillis ?: System.currentTimeMillis()) }
     var error by remember { mutableStateOf(false) }
     var showDate by remember { mutableStateOf(false) }
+    var showSymbols by remember { mutableStateOf(false) }
     val picker = rememberDatePickerState(initialSelectedDateMillis = date)
     AlertDialog(
         onDismissRequest = onDismiss, containerColor = Panel,
         title = { Text(if (initial == null) "Nueva operación" else "Editar operación", color = White) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                OutlinedTextField(symbol, { symbol = it }, label = { Text("Activo / par (ej. XAUUSD)") }, singleLine = true)
-                OutlinedTextField(amount, { amount = it.replace(',', '.') }, label = { Text("Resultado (+ganancia / -pérdida)") }, singleLine = true)
-                OutlinedButton(onClick = { showDate = true }, modifier = Modifier.fillMaxWidth()) { Text("Fecha: ${dateText(date)}") }
+                Text("Activo", color = White, fontWeight = FontWeight.SemiBold)
+                Box {
+                    OutlinedTextField(
+                        value = symbol,
+                        onValueChange = { symbol = it.uppercase(Locale.ROOT) },
+                        label = { Text("Selecciona o escribe un par") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        trailingIcon = {
+                            IconButton(onClick = { showSymbols = true }) {
+                                Icon(Icons.Default.ArrowDropDown, contentDescription = "Pares disponibles")
+                            }
+                        }
+                    )
+                    DropdownMenu(expanded = showSymbols, onDismissRequest = { showSymbols = false }) {
+                        commonSymbols.forEach { pair ->
+                            DropdownMenuItem(
+                                text = { Text(pair) },
+                                onClick = { symbol = pair; showSymbols = false }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Escribir otro activo…") },
+                            onClick = { symbol = ""; showSymbols = false }
+                        )
+                    }
+                }
+                Text("Tipo de operación", color = White, fontWeight = FontWeight.SemiBold)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !isLoss,
+                        onClick = { isLoss = false },
+                        label = { Text("Ganancia") },
+                        modifier = Modifier.weight(1f),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = Green.copy(alpha = .15f),
+                            selectedLabelColor = Green
+                        )
+                    )
+                    FilterChip(
+                        selected = isLoss,
+                        onClick = { isLoss = true },
+                        label = { Text("Pérdida") },
+                        modifier = Modifier.weight(1f),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = Red.copy(alpha = .15f),
+                            selectedLabelColor = Red
+                        )
+                    )
+                }
+                OutlinedTextField(
+                    value = amount,
+                    onValueChange = { input ->
+                        amount = input.filter { it.isDigit() || it == '.' || it == ',' }.replace(',', '.')
+                    },
+                    label = { Text("Monto en USD") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(onClick = { showDate = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Fecha: ${dateText(date)}")
+                }
                 OutlinedTextField(comment, { comment = it }, label = { Text("Comentario / análisis") }, minLines = 3)
                 if (error) Text("Introduce un activo y un importe válido.", color = Red, fontSize = 12.sp)
-                Text("Usa importes positivos para ganancias y negativos para pérdidas.", color = Muted, fontSize = 11.sp)
             }
         },
         confirmButton = {
             TextButton(onClick = {
                 val value = amount.toDoubleOrNull()
-                if (symbol.isBlank() || value == null) error = true
-                else onSave(Trade(initial?.id ?: 0, date, symbol.trim(), value, comment.trim()))
+                if (symbol.isBlank() || value == null || !value.isFinite()) error = true
+                else onSave(Trade(initial?.id ?: 0, date, symbol.trim(), if (isLoss) -abs(value) else abs(value), comment.trim()))
             }) { Text("Guardar") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
