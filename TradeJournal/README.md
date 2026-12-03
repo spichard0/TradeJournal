@@ -4,8 +4,13 @@ Aplicación Android nativa en Kotlin, Jetpack Compose y Room.
 
 ## TradeJournal 1.1
 
+- Interfaz clara (tema blanco).
 - Registro local de operaciones con Room/SQLite.
 - Resumen, calendario e historial de operaciones.
+- Calendario con resultado neto visible dentro de cada día.
+- Selector de tipo de operación: ganancia o pérdida.
+- Campo de monto con teclado numérico decimal.
+- Activos sugeridos: XAUUSD, NAS100 y EURUSD; permite escribir otros símbolos manualmente.
 - Exportación de todas las operaciones a un archivo JSON.
 - Restauración de operaciones desde una copia JSON, con confirmación antes de reemplazar los datos.
 - Para guardar una copia en Google Drive, selecciónalo como destino en el selector de archivos de Android. También puedes elegir almacenamiento local.
@@ -14,7 +19,7 @@ Aplicación Android nativa en Kotlin, Jetpack Compose y Room.
 
 El archivo JSON contiene el identificador, fecha, activo, resultado y comentario de cada operación. Guarda copias periódicamente en Google Drive y/o en el teléfono. La exportación a Drive es manual; esta versión no realiza sincronización automática en segundo plano.
 
-Al restaurar una copia, los registros actuales se reemplazan por los registros del archivo elegido. Haz una copia reciente antes de restaurar.
+Al restaurar una copia, los registros actuales se reemplazan por los de la copia seleccionada. Haz una copia reciente antes de restaurar.
 
 ## Actualizaciones
 
