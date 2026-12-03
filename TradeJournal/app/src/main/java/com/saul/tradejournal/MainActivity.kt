@@ -435,8 +435,8 @@ private fun CalendarScreen(trades: List<Trade>, selectedDay: Long?, onSelect: (L
                             if (list.isNotEmpty()) {
                                 val resultColor = if (total >= 0) Green else Red
                                 val compact = (if (total >= 0) "+" else "-") + "$" +
-                                    String.format(Locale.US, "%,.0f", abs(total))
-                                Text(compact, color = resultColor, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    String.format(Locale.US, "%,.2f", abs(total))
+                                Text(compact, color = resultColor, fontSize = 7.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                             }
                         }
                     }
