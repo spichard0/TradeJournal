@@ -2,6 +2,8 @@ package com.saul.tradejournal
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -11,6 +13,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
@@ -25,6 +28,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -33,6 +37,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -61,6 +69,10 @@ interface TradeDao {
     @Query("SELECT * FROM trades ORDER BY dateMillis DESC, id DESC")
     fun observeAll(): Flow<List<Trade>>
     @Insert suspend fun insert(trade: Trade)
+    @Query("SELECT * FROM trades ORDER BY dateMillis DESC, id DESC") suspend fun getAll(): List<Trade>
+    @Query("DELETE FROM trades") suspend fun deleteAll()
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertAll(trades: List<Trade>)
+    @Transaction suspend fun replaceAll(trades: List<Trade>) { deleteAll(); insertAll(trades) }
     @Update suspend fun update(trade: Trade)
     @Delete suspend fun delete(trade: Trade)
 }
@@ -83,6 +95,8 @@ class TradeViewModel(private val dao: TradeDao) : ViewModel() {
     val trades = dao.observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     fun save(t: Trade) = viewModelScope.launch { if (t.id == 0L) dao.insert(t) else dao.update(t) }
     fun delete(t: Trade) = viewModelScope.launch { dao.delete(t) }
+    suspend fun getAllTrades(): List<Trade> = dao.getAll()
+    suspend fun restoreTrades(trades: List<Trade>) = dao.replaceAll(trades)
 }
 class TradeVmFactory(private val dao: TradeDao) : androidx.lifecycle.ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
@@ -106,16 +120,64 @@ private fun monthTitle(c: Calendar) = SimpleDateFormat("MMMM yyyy", Locale("es",
 @Composable
 fun TradeJournalApp(vm: TradeViewModel) {
     val trades by vm.trades.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var tab by remember { mutableIntStateOf(0) }
     var editing by remember { mutableStateOf<Trade?>(null) }
     var showEditor by remember { mutableStateOf(false) }
     var selectedDay by remember { mutableStateOf<Long?>(null) }
+    var backupStatus by remember { mutableStateOf<String?>(null) }
+    var pendingRestore by remember { mutableStateOf<List<Trade>?>(null) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val json = withContext(Dispatchers.IO) { createBackupJson(vm.getAllTrades()) }
+                    withContext(Dispatchers.IO) {
+                        val output = context.contentResolver.openOutputStream(uri)
+                            ?: error("No se pudo abrir el destino seleccionado.")
+                        output.bufferedWriter(Charsets.UTF_8).use { it.write(json) }
+                    }
+                    backupStatus = "Copia creada correctamente: ${trades.size} operaciones."
+                } catch (e: Exception) {
+                    backupStatus = "No se pudo crear la copia: ${e.localizedMessage ?: "error"}"
+                }
+            }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val imported = withContext(Dispatchers.IO) {
+                        val input = context.contentResolver.openInputStream(uri)
+                            ?: error("No se pudo leer el archivo seleccionado.")
+                        val raw = input.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        parseBackupJson(raw)
+                    }
+                    pendingRestore = imported
+                    backupStatus = "Copia válida: ${imported.size} operaciones listas para restaurar."
+                } catch (e: Exception) {
+                    backupStatus = "No se pudo leer la copia: ${e.localizedMessage ?: "archivo no válido"}"
+                }
+            }
+        }
+    }
+
     MaterialTheme(colorScheme = darkColorScheme(primary = Blue, background = Bg, surface = Panel, onSurface = White)) {
         Scaffold(
             containerColor = Bg,
             floatingActionButton = {
-                FloatingActionButton(onClick = { editing = null; showEditor = true }, containerColor = Blue) {
-                    Icon(Icons.Default.Add, contentDescription = "Nueva operación")
+                if (tab != 3) {
+                    FloatingActionButton(onClick = { editing = null; showEditor = true }, containerColor = Blue) {
+                        Icon(Icons.Default.Add, contentDescription = "Nueva operación")
+                    }
                 }
             },
             bottomBar = {
@@ -123,16 +185,151 @@ fun TradeJournalApp(vm: TradeViewModel) {
                     NavigationBarItem(tab == 0, { tab = 0 }, icon = { Icon(Icons.Default.Dashboard, null) }, label = { Text("Resumen") })
                     NavigationBarItem(tab == 1, { tab = 1 }, icon = { Icon(Icons.Default.CalendarMonth, null) }, label = { Text("Calendario") })
                     NavigationBarItem(tab == 2, { tab = 2 }, icon = { Icon(Icons.Default.ReceiptLong, null) }, label = { Text("Operaciones") })
+                    NavigationBarItem(tab == 3, { tab = 3 }, icon = { Icon(Icons.Default.Backup, null) }, label = { Text("Respaldo") })
                 }
             }
         ) { padding ->
             when (tab) {
                 0 -> Dashboard(trades, Modifier.padding(padding))
                 1 -> CalendarScreen(trades, selectedDay, { selectedDay = it }, { editing = it; showEditor = true }, Modifier.padding(padding))
-                else -> TradesScreen(trades, { editing = it; showEditor = true }, { vm.delete(it) }, Modifier.padding(padding))
+                2 -> TradesScreen(trades, { editing = it; showEditor = true }, { vm.delete(it) }, Modifier.padding(padding))
+                else -> BackupScreen(
+                    onExport = {
+                        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                        exportLauncher.launch("TradeJournal_backup_${stamp}.json")
+                    },
+                    onImport = { importLauncher.launch(arrayOf("application/json")) },
+                    status = backupStatus,
+                    modifier = Modifier.padding(padding)
+                )
             }
         }
         if (showEditor) TradeEditor(editing, { showEditor = false }, { vm.save(it); showEditor = false })
+        pendingRestore?.let { imported ->
+            AlertDialog(
+                onDismissRequest = { pendingRestore = null },
+                containerColor = Panel,
+                title = { Text("¿Restaurar copia de seguridad?", color = White) },
+                text = {
+                    Text(
+                        "Se reemplazarán las ${trades.size} operaciones actuales por ${imported.size} operaciones de la copia. Esta acción no se puede deshacer.",
+                        color = Muted
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        scope.launch {
+                            try {
+                                vm.restoreTrades(imported)
+                                backupStatus = "Copia restaurada correctamente: ${imported.size} operaciones."
+                            } catch (e: Exception) {
+                                backupStatus = "No se pudo restaurar la copia: ${e.localizedMessage ?: "error"}"
+                            } finally {
+                                pendingRestore = null
+                            }
+                        }
+                    }) { Text("Restaurar") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingRestore = null }) { Text("Cancelar") }
+                }
+            )
+        }
+    }
+}
+
+private fun createBackupJson(trades: List<Trade>): String =
+    JSONObject()
+        .put("format", "TradeJournalBackup")
+        .put("schemaVersion", 1)
+        .put("createdAt", System.currentTimeMillis())
+        .put("trades", JSONArray().apply {
+            trades.forEach { trade ->
+                put(JSONObject()
+                    .put("id", trade.id)
+                    .put("dateMillis", trade.dateMillis)
+                    .put("symbol", trade.symbol)
+                    .put("pnl", trade.pnl)
+                    .put("comment", trade.comment))
+            }
+        })
+        .toString(2)
+
+private fun parseBackupJson(raw: String): List<Trade> {
+    val root = JSONObject(raw)
+    require(root.optString("format") == "TradeJournalBackup") {
+        "El archivo no es una copia de TradeJournal."
+    }
+    val schemaVersion = root.optInt("schemaVersion", -1)
+    require(schemaVersion == 1) { "La versión de esta copia no es compatible." }
+    val array = root.optJSONArray("trades") ?: error("La copia no contiene la lista de operaciones.")
+    return buildList {
+        for (index in 0 until array.length()) {
+            val item = array.getJSONObject(index)
+            val id = item.getLong("id")
+            val symbol = item.getString("symbol").trim()
+            val pnl = item.getDouble("pnl")
+            val dateMillis = item.getLong("dateMillis")
+            require(id >= 0L && symbol.isNotBlank() && pnl.isFinite() && dateMillis > 0L) {
+                "La copia contiene una operación inválida."
+            }
+            add(Trade(id, dateMillis, symbol, pnl, item.optString("comment", "")))
+        }
+    }
+}
+
+@Composable
+private fun BackupScreen(
+    onExport: () -> Unit,
+    onImport: () -> Unit,
+    status: String?,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier.fillMaxSize().padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Title("Copias de seguridad", "Protege tus operaciones de trading")
+        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Guardar una copia", color = White, fontWeight = FontWeight.Bold)
+                Text(
+                    "Crea un archivo JSON con todas tus operaciones. Cuando aparezca el selector de Android, elige Google Drive para guardarlo en la nube o una carpeta del teléfono para conservar una copia local.",
+                    color = Muted, fontSize = 13.sp
+                )
+                Button(onClick = onExport, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.Backup, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Crear copia de seguridad")
+                }
+            }
+        }
+        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Restaurar una copia", color = White, fontWeight = FontWeight.Bold)
+                Text(
+                    "Selecciona un archivo JSON de TradeJournal. Antes de restaurar, la aplicación te mostrará cuántas operaciones contiene y pedirá confirmación.",
+                    color = Muted, fontSize = 13.sp
+                )
+                OutlinedButton(onClick = onImport, modifier = Modifier.fillMaxWidth()) {
+                    Text("Seleccionar copia para restaurar")
+                }
+            }
+        }
+        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Importante", color = White, fontWeight = FontWeight.Bold)
+                Text(
+                    "La restauración reemplaza los registros actuales por los de la copia seleccionada. Guarda una copia reciente antes de restaurar. El respaldo en Google Drive es manual; no se sincroniza automáticamente.",
+                    color = Muted, fontSize = 12.sp
+                )
+            }
+        }
+        if (status != null) {
+            Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(12.dp)) {
+                Text(status, color = White, modifier = Modifier.padding(14.dp), fontSize = 13.sp)
+            }
+        }
     }
 }
 
