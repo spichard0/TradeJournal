@@ -340,12 +340,12 @@ private fun RegisterScreen(trades: List<Trade>, onSave: (Trade) -> Unit, snackba
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(onClick = { submit(false) }, modifier = Modifier.weight(1f).height(58.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Green), shape = RoundedCornerShape(14.dp)) {
-                    Icon(Icons.AutoMirrored.Filled.TrendingUp, null); Spacer(Modifier.width(6.dp))
+                    Icon(Icons.Default.TrendingUp, null); Spacer(Modifier.width(6.dp))
                     Text("Ganancia", fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 }
                 Button(onClick = { submit(true) }, modifier = Modifier.weight(1f).height(58.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Red), shape = RoundedCornerShape(14.dp)) {
-                    Icon(Icons.AutoMirrored.Filled.TrendingDown, null); Spacer(Modifier.width(6.dp))
+                    Icon(Icons.Default.TrendingDown, null); Spacer(Modifier.width(6.dp))
                     Text("Pérdida", fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 }
             }
@@ -576,7 +576,7 @@ private fun Mt5Screen(vm: TradeViewModel, modifier: Modifier) {
                     "La contraseña de inversor es de solo lectura: nadie puede abrir ni cerrar operaciones con ella. La app no la guarda; solo se envía a MetaApi al conectar.",
                     color = Muted, fontSize = 13.sp)
                 OutlinedButton(onClick = { uri.openUri("https://app.metaapi.cloud/api-access/generate-token") }, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.AutoMirrored.Filled.OpenInNew, null); Spacer(Modifier.width(6.dp)); Text("Obtener token en MetaApi")
+                    Icon(Icons.Default.OpenInNew, null); Spacer(Modifier.width(6.dp)); Text("Obtener token en MetaApi")
                 }
             }
         }
