@@ -34,6 +34,48 @@ data class Trade(
     val volume: Double? = null,
 )
 
+/** Depósito (+) o retiro (-) de capital. No cuenta como ganancia ni pérdida. */
+@Entity(tableName = "movements")
+data class Movement(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val dateMillis: Long,
+    val amount: Double,
+    val note: String = "",
+    @ColumnInfo(defaultValue = "manual") val source: String = "manual",
+    val externalId: String? = null,
+)
+
+@Dao
+abstract class MovementDao {
+    @Query("SELECT * FROM movements ORDER BY dateMillis DESC, id DESC")
+    abstract fun observeAll(): Flow<List<Movement>>
+    @Query("SELECT * FROM movements ORDER BY dateMillis DESC, id DESC")
+    abstract suspend fun getAll(): List<Movement>
+    @Query("SELECT * FROM movements WHERE externalId = :ext LIMIT 1")
+    abstract suspend fun findByExternal(ext: String): Movement?
+    @Insert abstract suspend fun insert(m: Movement): Long
+    @Update abstract suspend fun update(m: Movement)
+    @Delete abstract suspend fun delete(m: Movement)
+    @Query("DELETE FROM movements") abstract suspend fun deleteAll()
+    @Query("DELETE FROM movements WHERE source = 'mt5'") abstract suspend fun deleteImported()
+    @Insert(onConflict = OnConflictStrategy.REPLACE) abstract suspend fun insertAll(list: List<Movement>)
+
+    @Transaction
+    open suspend fun replaceAll(list: List<Movement>) { deleteAll(); insertAll(list) }
+
+    @Transaction
+    open suspend fun upsertImported(list: List<Movement>): Int {
+        var added = 0
+        for (m in list) {
+            val ext = m.externalId ?: continue
+            val existing = findByExternal(ext)
+            if (existing == null) { insert(m); added++ }
+            else if (existing.amount != m.amount || existing.dateMillis != m.dateMillis) update(m.copy(id = existing.id, note = existing.note))
+        }
+        return added
+    }
+}
+
 @Dao
 abstract class TradeDao {
     @Query("SELECT * FROM trades ORDER BY dateMillis DESC, id DESC")
@@ -82,16 +124,23 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
     }
 }
 
-@Database(entities = [Trade::class], version = 2, exportSchema = false)
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS `movements` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `dateMillis` INTEGER NOT NULL, `amount` REAL NOT NULL, `note` TEXT NOT NULL, `source` TEXT NOT NULL DEFAULT 'manual', `externalId` TEXT)")
+    }
+}
+
+@Database(entities = [Trade::class, Movement::class], version = 3, exportSchema = false)
 abstract class TradeDatabase : RoomDatabase() {
     abstract fun tradeDao(): TradeDao
+    abstract fun movementDao(): MovementDao
 
     companion object {
         @Volatile private var instance: TradeDatabase? = null
         fun get(context: Context): TradeDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(context.applicationContext, TradeDatabase::class.java, "trade_journal.db")
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build().also { instance = it }
             }
     }
@@ -99,10 +148,16 @@ abstract class TradeDatabase : RoomDatabase() {
 
 // ---------- Copias de seguridad (compatibles con la versión 1.x) ----------
 
-fun createBackupJson(trades: List<Trade>): String =
+fun createBackupJson(trades: List<Trade>, movements: List<Movement>): String =
     JSONObject()
         .put("format", "TradeJournalBackup")
-        .put("schemaVersion", 2)
+        .put("schemaVersion", 3)
+        .put("movements", JSONArray().apply {
+            movements.forEach { m ->
+                put(JSONObject().put("id", m.id).put("dateMillis", m.dateMillis).put("amount", m.amount)
+                    .put("note", m.note).put("source", m.source).put("externalId", m.externalId ?: JSONObject.NULL))
+            }
+        })
         .put("createdAt", System.currentTimeMillis())
         .put("trades", JSONArray().apply {
             trades.forEach { t ->
@@ -120,13 +175,29 @@ fun createBackupJson(trades: List<Trade>): String =
         })
         .toString(2)
 
-fun parseBackupJson(raw: String): List<Trade> {
+class Backup(val trades: List<Trade>, val movements: List<Movement>)
+
+fun parseBackupJson(raw: String): Backup {
     val root = JSONObject(raw)
     require(root.optString("format") == "TradeJournalBackup") { "El archivo no es una copia de TradeJournal." }
     val schema = root.optInt("schemaVersion", -1)
-    require(schema == 1 || schema == 2) { "La versión de esta copia no es compatible." }
+    require(schema in 1..3) { "La versión de esta copia no es compatible." }
     val array = root.optJSONArray("trades") ?: error("La copia no contiene la lista de operaciones.")
-    return buildList {
+    val movArr = root.optJSONArray("movements") ?: JSONArray()
+    val movements = buildList {
+        for (i in 0 until movArr.length()) {
+            val o = movArr.getJSONObject(i)
+            add(Movement(
+                id = o.optLong("id", 0L).coerceAtLeast(0L),
+                dateMillis = o.getLong("dateMillis"),
+                amount = o.getDouble("amount"),
+                note = o.optString("note", ""),
+                source = o.optString("source", "manual"),
+                externalId = o.optStringOrNull("externalId"),
+            ))
+        }
+    }
+    val trades = buildList {
         for (i in 0 until array.length()) {
             val o = array.getJSONObject(i)
             val symbol = o.getString("symbol").trim()
@@ -146,6 +217,7 @@ fun parseBackupJson(raw: String): List<Trade> {
             ))
         }
     }
+    return Backup(trades, movements)
 }
 
 private fun JSONObject.optStringOrNull(key: String): String? =

@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
 package com.saul.tradejournal
 
 import android.os.Bundle
@@ -119,6 +121,8 @@ private fun localToUtcPicker(localMillis: Long): Long {
 @Composable
 fun TradeJournalApp(vm: TradeViewModel) {
     val trades by vm.trades.collectAsState()
+    val movements by vm.movements.collectAsState()
+    var editingMovement by remember { mutableStateOf<Movement?>(null) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var editing by remember { mutableStateOf<Trade?>(null) }
     val snackbar = remember { SnackbarHostState() }
@@ -144,14 +148,17 @@ fun TradeJournalApp(vm: TradeViewModel) {
     ) { padding ->
         val mod = Modifier.padding(padding)
         when (tab) {
-            0 -> RegisterScreen(trades, onSave = { vm.save(it) }, snackbar, mod)
-            1 -> HistoryScreen(trades, onEdit = { editing = it }, onDelete = { vm.delete(it) }, mod)
-            2 -> CalendarScreen(trades, onEdit = { editing = it }, mod)
+            0 -> RegisterScreen(trades, movements, onSave = { vm.save(it) }, onSaveMovement = { vm.saveMovement(it) }, snackbar, mod)
+            1 -> HistoryScreen(trades, movements, onEdit = { editing = it }, onDelete = { vm.delete(it) },
+                onEditMovement = { editingMovement = it }, onDeleteMovement = { vm.deleteMovement(it) }, mod)
+            2 -> CalendarScreen(trades, movements, onEdit = { editing = it }, mod)
             3 -> Mt5Screen(vm, mod)
             else -> BackupScreen(vm, trades.size, mod)
         }
     }
-    editing?.let { t -> TradeEditor(t, onDismiss = { editing = null }, onSave = { vm.save(it); editing = null }) }
+    editing?.let { t -> TradeEditor(t, onDismiss = { editing = null }, onSave = { vm.save(it); editing = null },
+        onConvert = { vm.tradeToMovement(t); editing = null }) }
+    editingMovement?.let { m -> MovementEditor(m, onDismiss = { editingMovement = null }, onSave = { vm.saveMovement(it); editingMovement = null }) }
 }
 
 // ---------- Componentes ----------
@@ -276,10 +283,79 @@ private fun cleanAmount(s: String): String {
     return if (i < 0) f else f.substring(0, i + 1) + f.substring(i + 1).replace(".", "")
 }
 
+private val Orange = Color(0xFFE07B00)
+
+/** Resumen de capital: lo depositado no cuenta como beneficio. */
+@Composable
+private fun CapitalCard(trades: List<Trade>, movements: List<Movement>) {
+    val deposits = movements.filter { it.amount > 0 }.sumOf { it.amount }
+    val withdrawals = movements.filter { it.amount < 0 }.sumOf { -it.amount }
+    val profit = trades.sumOf { it.pnl }
+    val netDeposited = deposits - withdrawals
+    val balance = netDeposited + profit
+    val roi = if (deposits > 0) profit / deposits * 100 else null
+    PanelCard {
+        Text("BENEFICIO REAL (solo trades)", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(signedMoney(profit), color = pnlColor(profit), fontSize = 32.sp, fontWeight = FontWeight.Bold)
+            if (roi != null) {
+                Spacer(Modifier.width(8.dp))
+                Text(String.format(Locale.US, "%+.1f%%", roi), color = pnlColor(profit), fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 5.dp))
+            }
+        }
+        HorizontalDivider(color = Line)
+        Row(Modifier.fillMaxWidth()) {
+            Column(Modifier.weight(1f)) {
+                Text("Depositado", color = Muted, fontSize = 11.sp)
+                Text(money(deposits), color = Blue, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            }
+            Column(Modifier.weight(1f)) {
+                Text("Retirado", color = Muted, fontSize = 11.sp)
+                Text(money(withdrawals), color = Orange, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                Text("Balance", color = Muted, fontSize = 11.sp)
+                Text(money(balance), color = Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            }
+        }
+        Text("Balance = depositado − retirado + beneficio real. La rentabilidad se calcula sobre lo depositado.",
+            color = Muted, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun MovementRow(m: Movement, onEdit: () -> Unit, onDelete: (() -> Unit)?) {
+    val isDep = m.amount >= 0
+    Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(15.dp),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onEdit)) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(if (isDep) Icons.Default.AccountBalanceWallet else Icons.Default.Payments, null, tint = if (isDep) Blue else Orange)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(if (isDep) "Depósito" else "Retiro", color = Ink, fontWeight = FontWeight.Bold)
+                    if (m.source == "mt5") Text("MT5", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.background(Blue.copy(alpha = .1f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
+                }
+                Text(listOf(dateText(m.dateMillis), m.note).filter { it.isNotBlank() }.joinToString(" · "),
+                    color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Text((if (isDep) "+" else "") + money(m.amount), color = if (isDep) Blue else Orange, fontWeight = FontWeight.Bold)
+            if (onDelete != null) IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, "Eliminar", tint = Muted) }
+        }
+    }
+}
+
 // ---------- 1. Registrar ----------
 
 @Composable
-private fun RegisterScreen(trades: List<Trade>, onSave: (Trade) -> Unit, snackbar: SnackbarHostState, modifier: Modifier) {
+private fun RegisterScreen(
+    trades: List<Trade>, movements: List<Movement>,
+    onSave: (Trade) -> Unit, onSaveMovement: (Movement) -> Unit,
+    snackbar: SnackbarHostState, modifier: Modifier,
+) {
+    var mode by rememberSaveable { mutableIntStateOf(0) } // 0 = trade, 1 = depósito/retiro
     var symbol by rememberSaveable { mutableStateOf("XAUUSD") }
     var amount by rememberSaveable { mutableStateOf("") }
     var comment by rememberSaveable { mutableStateOf("") }
@@ -292,26 +368,30 @@ private fun RegisterScreen(trades: List<Trade>, onSave: (Trade) -> Unit, snackba
     val today = trades.filter { dayKey(it.dateMillis) == todayKey }
     val todayTotal = today.sumOf { it.pnl }
 
-    fun submit(loss: Boolean) {
+    fun submit(negative: Boolean) {
         val v = parseAmount(amount)
         error = when {
-            symbol.isBlank() -> "Elige o escribe un par."
+            mode == 0 && symbol.isBlank() -> "Elige o escribe un par."
             v == null -> "Escribe un monto válido."
             else -> null
         }
         if (error != null || v == null) return
-        // Si la fecha es hoy, usa la hora actual
         val ms = if (dayKey(date) == todayKey) System.currentTimeMillis() else date
-        onSave(Trade(dateMillis = ms, symbol = symbol, pnl = if (loss) -v else v, comment = comment.trim()))
+        val msg = if (mode == 0) {
+            onSave(Trade(dateMillis = ms, symbol = symbol, pnl = if (negative) -v else v, comment = comment.trim()))
+            "$symbol ${if (negative) "pérdida" else "ganancia"} de ${money(v)} guardada"
+        } else {
+            onSaveMovement(Movement(dateMillis = ms, amount = if (negative) -v else v, note = comment.trim()))
+            "${if (negative) "Retiro" else "Depósito"} de ${money(v)} guardado"
+        }
         focus.clearFocus()
-        val msg = "${symbol} ${if (loss) "pérdida" else "ganancia"} de ${money(v)} guardada"
         amount = ""; comment = ""
         scope.launch { snackbar.showSnackbar(msg) }
     }
 
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) { Title("Registrar", "Anota una operación en segundos") }
+            Column(Modifier.weight(1f)) { Title("Registrar", "Trades, depósitos y retiros") }
             Column(horizontalAlignment = Alignment.End) {
                 Text("HOY", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 Text(signedMoney(todayTotal), color = pnlColor(todayTotal), fontSize = 20.sp, fontWeight = FontWeight.Bold)
@@ -319,9 +399,23 @@ private fun RegisterScreen(trades: List<Trade>, onSave: (Trade) -> Unit, snackba
             }
         }
 
-        PanelCard {
+        CapitalCard(trades, movements)
+
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            SegmentedButton(selected = mode == 0, onClick = { mode = 0; error = null }, shape = SegmentedButtonDefaults.itemShape(0, 2)) {
+                Text("Trade")
+            }
+            SegmentedButton(selected = mode == 1, onClick = { mode = 1; error = null }, shape = SegmentedButtonDefaults.itemShape(1, 2)) {
+                Text("Depósito / Retiro")
+            }
+        }
+
+        if (mode == 0) PanelCard {
             Text("Par", color = Ink, fontWeight = FontWeight.SemiBold)
             PairPicker(symbol) { symbol = it }
+        } else PanelCard {
+            Text("El dinero que metes o sacas de la cuenta se guarda aparte: no suma ni resta a tu beneficio.",
+                color = Muted, fontSize = 13.sp)
         }
 
         PanelCard {
@@ -338,22 +432,30 @@ private fun RegisterScreen(trades: List<Trade>, onSave: (Trade) -> Unit, snackba
             OutlinedTextField(comment, { comment = it }, label = { Text("Nota (opcional)") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
             if (error != null) Text(error!!, color = Red, fontSize = 13.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                val (posLabel, posColor, posIcon) = if (mode == 0) Triple("Ganancia", Green, Icons.Default.TrendingUp)
+                    else Triple("Depositar", Blue, Icons.Default.AccountBalanceWallet)
+                val (negLabel, negColor, negIcon) = if (mode == 0) Triple("Pérdida", Red, Icons.Default.TrendingDown)
+                    else Triple("Retirar", Orange, Icons.Default.Payments)
                 Button(onClick = { submit(false) }, modifier = Modifier.weight(1f).height(58.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Green), shape = RoundedCornerShape(14.dp)) {
-                    Icon(Icons.Default.TrendingUp, null); Spacer(Modifier.width(6.dp))
-                    Text("Ganancia", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    colors = ButtonDefaults.buttonColors(containerColor = posColor), shape = RoundedCornerShape(14.dp)) {
+                    Icon(posIcon, null); Spacer(Modifier.width(6.dp))
+                    Text(posLabel, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 }
                 Button(onClick = { submit(true) }, modifier = Modifier.weight(1f).height(58.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Red), shape = RoundedCornerShape(14.dp)) {
-                    Icon(Icons.Default.TrendingDown, null); Spacer(Modifier.width(6.dp))
-                    Text("Pérdida", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    colors = ButtonDefaults.buttonColors(containerColor = negColor), shape = RoundedCornerShape(14.dp)) {
+                    Icon(negIcon, null); Spacer(Modifier.width(6.dp))
+                    Text(negLabel, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
 
-        if (trades.isNotEmpty()) {
+        if (mode == 0 && trades.isNotEmpty()) {
             Text("Últimas operaciones", color = Ink, fontWeight = FontWeight.Bold)
             trades.take(5).forEach { TradeRow(it, onEdit = {}, onDelete = null) }
+        }
+        if (mode == 1 && movements.isNotEmpty()) {
+            Text("Últimos movimientos", color = Ink, fontWeight = FontWeight.Bold)
+            movements.take(5).forEach { MovementRow(it, onEdit = {}, onDelete = null) }
         }
         Spacer(Modifier.height(8.dp))
     }
@@ -362,55 +464,72 @@ private fun RegisterScreen(trades: List<Trade>, onSave: (Trade) -> Unit, snackba
 // ---------- 2. Historial ----------
 
 @Composable
-private fun HistoryScreen(trades: List<Trade>, onEdit: (Trade) -> Unit, onDelete: (Trade) -> Unit, modifier: Modifier) {
+private fun HistoryScreen(
+    trades: List<Trade>, movements: List<Movement>,
+    onEdit: (Trade) -> Unit, onDelete: (Trade) -> Unit,
+    onEditMovement: (Movement) -> Unit, onDeleteMovement: (Movement) -> Unit,
+    modifier: Modifier,
+) {
+    var view by rememberSaveable { mutableIntStateOf(0) } // 0 trades, 1 depósitos/retiros
     var filter by rememberSaveable { mutableStateOf("Todos") }
     var source by rememberSaveable { mutableStateOf("Todas") }
     var toDelete by remember { mutableStateOf<Trade?>(null) }
+    var movToDelete by remember { mutableStateOf<Movement?>(null) }
     val symbols = listOf("Todos") + trades.map { it.symbol }.distinct().sorted()
     val shown = trades.filter { (filter == "Todos" || it.symbol == filter) &&
         (source == "Todas" || (source == "Manual" && it.source == "manual") || (source == "MT5" && it.source == "mt5")) }
     val wins = shown.filter { it.pnl > 0 }
     val losses = shown.filter { it.pnl < 0 }
-    val net = shown.sumOf { it.pnl }
     val winRate = if (shown.isEmpty()) 0.0 else wins.size * 100.0 / shown.size
     val byDay = shown.groupBy { dayKey(it.dateMillis) }.toList().sortedByDescending { it.first }
 
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { Title("Historial", "${trades.size} operaciones guardadas") }
+        item { Title("Historial", "${trades.size} operaciones · ${movements.size} depósitos/retiros") }
+        item { CapitalCard(trades, movements) }
         item {
-            PanelCard {
-                Text("RESULTADO NETO", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                Text(signedMoney(net), color = pnlColor(net), fontSize = 32.sp, fontWeight = FontWeight.Bold)
-                Text("${shown.size} operaciones · ${wins.size} ganadoras · ${losses.size} perdedoras", color = Muted, fontSize = 12.sp)
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                SegmentedButton(selected = view == 0, onClick = { view = 0 }, shape = SegmentedButtonDefaults.itemShape(0, 2)) { Text("Trades") }
+                SegmentedButton(selected = view == 1, onClick = { view = 1 }, shape = SegmentedButtonDefaults.itemShape(1, 2)) { Text("Depósitos / Retiros") }
             }
         }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Stat("Ganancias", money(wins.sumOf { it.pnl }), Green, Modifier.weight(1f))
-                Stat("Pérdidas", money(losses.sumOf { it.pnl }), Red, Modifier.weight(1f))
-                Stat("Win rate", String.format(Locale.US, "%.0f%%", winRate), Blue, Modifier.weight(1f))
-            }
-        }
-        item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(symbols) { s -> FilterChip(selected = filter == s, onClick = { filter = s }, label = { Text(s) }) }
-            }
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Todas", "Manual", "MT5").forEach { s -> FilterChip(selected = source == s, onClick = { source = s }, label = { Text(s) }) }
-            }
-        }
-        if (shown.isEmpty()) item { Text("No hay operaciones todavía. Regístralas en la pestaña Registrar o sincroniza MT5.", color = Muted) }
-        byDay.forEach { (_, list) ->
-            val total = list.sumOf { it.pnl }
+        if (view == 0) {
             item {
-                Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(dayHeader(list.first().dateMillis), color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    Text(signedMoney(total), color = pnlColor(total), fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Stat("Ganancias", money(wins.sumOf { it.pnl }), Green, Modifier.weight(1f))
+                    Stat("Pérdidas", money(losses.sumOf { it.pnl }), Red, Modifier.weight(1f))
+                    Stat("Win rate", String.format(Locale.US, "%.0f%%", winRate), Blue, Modifier.weight(1f))
                 }
             }
-            items(list, key = { it.id }) { t -> TradeRow(t, { onEdit(t) }, { toDelete = t }) }
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(symbols) { s -> FilterChip(selected = filter == s, onClick = { filter = s }, label = { Text(s) }) }
+                }
+            }
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Todas", "Manual", "MT5").forEach { s -> FilterChip(selected = source == s, onClick = { source = s }, label = { Text(s) }) }
+                }
+            }
+            if (filter != "Todos" || source != "Todas") item {
+                val net = shown.sumOf { it.pnl }
+                Text("Resultado con este filtro: ${signedMoney(net)}", color = pnlColor(net), fontWeight = FontWeight.Bold)
+            }
+            if (shown.isEmpty()) item { Text("No hay operaciones todavía. Regístralas en la pestaña Registrar o sincroniza MT5.", color = Muted) }
+            byDay.forEach { (_, list) ->
+                val total = list.sumOf { it.pnl }
+                item {
+                    Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(dayHeader(list.first().dateMillis), color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Text(signedMoney(total), color = pnlColor(total), fontWeight = FontWeight.Bold)
+                    }
+                }
+                items(list, key = { "t" + it.id }) { t -> TradeRow(t, { onEdit(t) }, { toDelete = t }) }
+            }
+        } else {
+            if (movements.isEmpty()) item {
+                Text("No hay depósitos ni retiros. Agrégalos en Registrar → Depósito / Retiro, o se cargan solos al sincronizar MT5.", color = Muted)
+            }
+            items(movements, key = { "m" + it.id }) { m -> MovementRow(m, { onEditMovement(m) }, { movToDelete = m }) }
         }
     }
     toDelete?.let { t ->
@@ -420,12 +539,53 @@ private fun HistoryScreen(trades: List<Trade>, onEdit: (Trade) -> Unit, onDelete
             confirmButton = { TextButton(onClick = { onDelete(t); toDelete = null }) { Text("Eliminar", color = Red) } },
             dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Cancelar") } })
     }
+    movToDelete?.let { m ->
+        AlertDialog(onDismissRequest = { movToDelete = null }, containerColor = Panel,
+            title = { Text(if (m.amount >= 0) "¿Eliminar depósito?" else "¿Eliminar retiro?") },
+            text = { Text("${money(abs(m.amount))} · ${dateText(m.dateMillis)}") },
+            confirmButton = { TextButton(onClick = { onDeleteMovement(m); movToDelete = null }) { Text("Eliminar", color = Red) } },
+            dismissButton = { TextButton(onClick = { movToDelete = null }) { Text("Cancelar") } })
+    }
+}
+
+@Composable
+private fun MovementEditor(initial: Movement, onDismiss: () -> Unit, onSave: (Movement) -> Unit) {
+    var amount by remember { mutableStateOf(String.format(Locale.US, "%.2f", abs(initial.amount))) }
+    var isWithdrawal by remember { mutableStateOf(initial.amount < 0) }
+    var note by remember { mutableStateOf(initial.note) }
+    var date by remember { mutableLongStateOf(initial.dateMillis) }
+    var error by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss, containerColor = Panel,
+        title = { Text("Editar movimiento") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = !isWithdrawal, onClick = { isWithdrawal = false }, label = { Text("Depósito") }, modifier = Modifier.weight(1f))
+                    FilterChip(selected = isWithdrawal, onClick = { isWithdrawal = true }, label = { Text("Retiro") }, modifier = Modifier.weight(1f))
+                }
+                OutlinedTextField(amount, { amount = cleanAmount(it) }, label = { Text("Monto (USD)") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
+                DateField(date) { date = it }
+                OutlinedTextField(note, { note = it }, label = { Text("Nota") }, modifier = Modifier.fillMaxWidth())
+                if (error) Text("Escribe un monto válido.", color = Red, fontSize = 12.sp)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val v = parseAmount(amount)
+                if (v == null) error = true
+                else onSave(initial.copy(amount = if (isWithdrawal) -v else v, note = note.trim(), dateMillis = date))
+            }) { Text("Guardar") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
+    )
 }
 
 // ---------- 3. Calendario ----------
 
 @Composable
-private fun CalendarScreen(trades: List<Trade>, onEdit: (Trade) -> Unit, modifier: Modifier) {
+private fun CalendarScreen(trades: List<Trade>, movements: List<Movement>, onEdit: (Trade) -> Unit, modifier: Modifier) {
     var offset by rememberSaveable { mutableIntStateOf(0) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     val cal = remember(offset) { Calendar.getInstance().apply { set(Calendar.DAY_OF_MONTH, 1); add(Calendar.MONTH, offset) } }
@@ -449,6 +609,15 @@ private fun CalendarScreen(trades: List<Trade>, onEdit: (Trade) -> Unit, modifie
                         Text(signedMoney(monthTotal), color = pnlColor(monthTotal), fontWeight = FontWeight.Bold, fontSize = 20.sp)
                         Text("${dayTotals.count { it.value > 0 }} días verdes · ${dayTotals.count { it.value < 0 }} días rojos",
                             color = Muted, fontSize = 12.sp)
+                        val monthMov = movements.filter { dayKey(it.dateMillis).startsWith(monthPrefix) }
+                        if (monthMov.isNotEmpty()) {
+                            val dep = monthMov.filter { it.amount > 0 }.sumOf { it.amount }
+                            val ret = monthMov.filter { it.amount < 0 }.sumOf { -it.amount }
+                            Text(listOfNotNull(
+                                if (dep > 0) "Depositado ${money(dep)}" else null,
+                                if (ret > 0) "Retirado ${money(ret)}" else null
+                            ).joinToString(" · ") + " (no cuenta)", color = Blue, fontSize = 11.sp)
+                        }
                     }
                     IconButton(onClick = { offset++; selected = null }) { Icon(Icons.Default.ChevronRight, "Mes siguiente") }
                 }
@@ -655,12 +824,12 @@ private fun BackupScreen(vm: TradeViewModel, count: Int, modifier: Modifier) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf<String?>(null) }
-    var pending by remember { mutableStateOf<List<Trade>?>(null) }
+    var pending by remember { mutableStateOf<Backup?>(null) }
 
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) scope.launch {
             status = try {
-                val json = withContext(Dispatchers.IO) { createBackupJson(vm.getAllTrades()) }
+                val json = withContext(Dispatchers.IO) { vm.backupJson() }
                 withContext(Dispatchers.IO) {
                     (context.contentResolver.openOutputStream(uri) ?: error("No se pudo abrir el destino."))
                         .bufferedWriter(Charsets.UTF_8).use { it.write(json) }
@@ -678,7 +847,7 @@ private fun BackupScreen(vm: TradeViewModel, count: Int, modifier: Modifier) {
                     parseBackupJson(raw)
                 }
                 pending = list
-                status = "Copia válida: ${list.size} operaciones."
+                status = "Copia válida: ${list.trades.size} operaciones y ${list.movements.size} depósitos/retiros."
             } catch (e: Exception) { status = "No se pudo leer la copia: ${e.localizedMessage}" }
         }
     }
@@ -707,10 +876,10 @@ private fun BackupScreen(vm: TradeViewModel, count: Int, modifier: Modifier) {
     pending?.let { list ->
         AlertDialog(onDismissRequest = { pending = null }, containerColor = Panel,
             title = { Text("¿Restaurar copia?") },
-            text = { Text("Se reemplazarán las $count operaciones actuales por las ${list.size} de la copia. No se puede deshacer.") },
+            text = { Text("Se reemplazarán las $count operaciones actuales por las ${list.trades.size} de la copia (más ${list.movements.size} depósitos/retiros). No se puede deshacer.") },
             confirmButton = { TextButton(onClick = {
                 scope.launch {
-                    status = try { vm.restoreTrades(list); "Copia restaurada: ${list.size} operaciones." }
+                    status = try { vm.restore(list); "Copia restaurada: ${list.trades.size} operaciones." }
                     catch (e: Exception) { "No se pudo restaurar: ${e.localizedMessage}" }
                     pending = null
                 }
@@ -722,7 +891,7 @@ private fun BackupScreen(vm: TradeViewModel, count: Int, modifier: Modifier) {
 // ---------- Editor ----------
 
 @Composable
-private fun TradeEditor(initial: Trade, onDismiss: () -> Unit, onSave: (Trade) -> Unit) {
+private fun TradeEditor(initial: Trade, onDismiss: () -> Unit, onSave: (Trade) -> Unit, onConvert: () -> Unit) {
     var symbol by remember { mutableStateOf(initial.symbol) }
     var amount by remember { mutableStateOf(String.format(Locale.US, "%.2f", abs(initial.pnl))) }
     var isLoss by remember { mutableStateOf(initial.pnl < 0) }
@@ -749,6 +918,10 @@ private fun TradeEditor(initial: Trade, onDismiss: () -> Unit, onSave: (Trade) -
                 DateField(date) { date = it }
                 OutlinedTextField(comment, { comment = it }, label = { Text("Nota") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
                 if (error) Text("Revisa el par y el monto.", color = Red, fontSize = 12.sp)
+                if (!imported) TextButton(onClick = onConvert) {
+                    Icon(Icons.Default.AccountBalanceWallet, null); Spacer(Modifier.width(6.dp))
+                    Text(if (initial.pnl >= 0) "Esto fue un depósito, no una ganancia" else "Esto fue un retiro, no una pérdida")
+                }
             }
         },
         confirmButton = {

@@ -192,7 +192,7 @@ class MetaApiClient(private val token: String) {
      * Descarga los "deals" y los agrupa por posición: cada posición cerrada se convierte
      * en una operación con su ganancia neta (profit + comisión + swap).
      */
-    suspend fun fetchClosedPositions(accountId: String, region: String, login: String, fromMillis: Long, onStatus: (String) -> Unit): List<Trade> {
+    suspend fun fetchHistory(accountId: String, region: String, login: String, fromMillis: Long, onStatus: (String) -> Unit): kotlin.Pair<List<Trade>, List<Movement>> {
         // Se piden 10 días extra para incluir la comisión de entrada de posiciones abiertas antes del rango
         val from = Instant.ofEpochMilli(fromMillis - 10L * 86_400_000L).toString()
         val to = Instant.ofEpochMilli(System.currentTimeMillis() + 86_400_000L).toString()
@@ -218,7 +218,18 @@ class MetaApiClient(private val token: String) {
             .filter { it.optString("type").let { t -> t == "DEAL_TYPE_BUY" || t == "DEAL_TYPE_SELL" } }
             .groupBy { it.optString("positionId").ifBlank { it.optString("id") } }
 
-        return byPosition.mapNotNull { (positionId, list) ->
+        // Depósitos y retiros de la cuenta (no son ganancias ni pérdidas)
+        val movements = deals
+            .filter { it.optString("type") == "DEAL_TYPE_BALANCE" }
+            .mapNotNull { d ->
+                val t = parseTime(d.optString("time"))
+                val amt = d.optDouble("profit", 0.0)
+                if (t < fromMillis || amt == 0.0) null
+                else Movement(dateMillis = t, amount = amt, note = d.optString("comment", ""), source = "mt5",
+                    externalId = "mt5:$login:deal:${d.optString("id")}")
+            }
+
+        val trades = byPosition.mapNotNull { (positionId, list) ->
             val closing = list.filter { it.optString("entryType") in setOf("DEAL_ENTRY_OUT", "DEAL_ENTRY_OUT_BY", "DEAL_ENTRY_INOUT") }
             if (closing.isEmpty()) return@mapNotNull null // posición aún abierta
             val closeTime = closing.maxOf { parseTime(it.optString("time")) }
@@ -240,6 +251,7 @@ class MetaApiClient(private val token: String) {
                 volume = closing.sumOf { it.optDouble("volume", 0.0) },
             )
         }
+        return trades to movements
     }
 
     private fun parseTime(s: String): Long = runCatching { Instant.parse(s).toEpochMilli() }.getOrDefault(0L)
