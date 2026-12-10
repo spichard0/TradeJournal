@@ -1,0 +1,60 @@
+name: Compilar APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: TradeJournal
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v5
+
+      - name: Instalar Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Preparar Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Compilar APK
+        run: |
+          set -o pipefail
+          gradle assembleRelease --no-daemon 2>&1 | tee build.log
+
+      - name: Mostrar errores
+        if: failure()
+        run: |
+          grep -E "^e: |error:|What went wrong|Execution failed|> " build.log | head -40 | while IFS= read -r l; do echo "::error::$l"; done
+
+      - name: Renombrar APK
+        run: cp app/build/outputs/apk/release/app-release.apk ../TradeJournal.apk
+
+      - name: Guardar APK como artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: TradeJournal-apk
+          path: TradeJournal.apk
+
+      - name: Publicar en Releases (descarga directa desde el teléfono)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ultima-version
+          name: TradeJournal — última versión
+          body: |
+            APK generado automáticamente desde el commit ${{ github.sha }}.
+            Descarga **TradeJournal.apk** desde tu teléfono e instálalo.
+          files: TradeJournal.apk
+          make_latest: true
